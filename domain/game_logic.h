@@ -1,9 +1,11 @@
 #ifndef NEXUS_GAME_LOGIC_H
 #define NEXUS_GAME_LOGIC_H
 
+#include "asset_formats.h"
 #include "game_types.h"
 
 void game_init(GameState *gs);
+void game_apply_localization(GameState *gs, const PspLocTable *loc);
 void game_start_level(GameState *gs, uint8_t stage_id);
 void game_step(GameState *gs,
                uint32_t buttons,

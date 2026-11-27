@@ -1,8 +1,10 @@
-"""PSP hardware asset baker for NEXUS_BRAWLER_CORE.
+"""PSP hardware asset baker for Scott Pilgrim vs. The World PSP port.
 
 Converts extracted assets into PSP-native formats respecting hardware constraints:
 - Textures: POT dimensions <= 512x512 (lossless tiling for larger sheets),
   CLUT4 / CLUT8 / RGBA4444 / RGBA5551 pixel formats, and 16x8-byte GE swizzle.
+- Animations: Compact ``.pspanim`` binary clips with exact frame rects, offsets,
+  pivots, and timestamps extracted from Onyx ``0x0F67B22E`` bundles.
 - Audio: 22.05 kHz lightweight streaming audio for ``ms0:/`` via ``ffmpeg``.
 - Localization: Compact UTF-8 ``.psploc`` binary table (< 512 KB in RAM).
 """
@@ -23,6 +25,11 @@ from PIL import Image
 PSPTEX_MAGIC = b"PTEX"
 PSPTEX_VERSION = 1
 PSPTEX_HEADER_FMT = "<4sHHHHHHHBBHIII"
+
+PSPANIM_MAGIC = b"PANM"
+PSPANIM_VERSION = 1
+PSPANIM_HEADER_FMT = "<4sHHIIfff"
+PSPANIM_FRAME_FMT = "<fhhhhhh"
 
 PSPLOC_MAGIC = b"PLOC"
 PSPLOC_VERSION = 1
@@ -217,7 +224,6 @@ def pack_psptex(
     row_bytes = _row_bytes_for_psm(w, psm)
     swizzled_px = psp_swizzle(linear_px, row_bytes, h)
 
-    # Header: 34 bytes (PSPTEX_HEADER_FMT)
     header = struct.pack(
         PSPTEX_HEADER_FMT,
         PSPTEX_MAGIC,
@@ -229,7 +235,7 @@ def pack_psptex(
         tile.tile_col,
         tile.tile_row,
         psm,
-        1,  # swizzled flag
+        1,
         clut_count,
         resource_id,
         len(clut),
@@ -305,6 +311,82 @@ def unpack_psptex(blob: bytes) -> dict:
         "resource_id": resource_id,
         "clut": clut,
         "linear_pixels": linear_px,
+    }
+
+
+def pack_pspanim(
+    anim_id: int,
+    texture_id: int,
+    duration_s: float,
+    pivot_x: float,
+    pivot_y: float,
+    frames: list[dict],
+) -> bytes:
+    """Encode decoded Onyx animation keyframes into compact ``.pspanim`` binary."""
+    header = struct.pack(
+        PSPANIM_HEADER_FMT,
+        PSPANIM_MAGIC,
+        PSPANIM_VERSION,
+        len(frames),
+        anim_id,
+        texture_id,
+        float(duration_s),
+        float(pivot_x),
+        float(pivot_y),
+    )
+    frame_bytes = b"".join(
+        struct.pack(
+            PSPANIM_FRAME_FMT,
+            float(f["time_s"]),
+            int(f["tex_x"]),
+            int(f["tex_y"]),
+            int(f["tex_w"]),
+            int(f["tex_h"]),
+            int(f["off_x"]),
+            int(f["off_y"]),
+        )
+        for f in frames
+    )
+    return header + frame_bytes
+
+
+def unpack_pspanim(blob: bytes) -> dict:
+    """Decode a ``.pspanim`` binary clip for verification."""
+    hdr_sz = struct.calcsize(PSPANIM_HEADER_FMT)
+    frm_sz = struct.calcsize(PSPANIM_FRAME_FMT)
+    if len(blob) < hdr_sz:
+        raise ValueError("PSPANIM blob too small")
+    magic, version, frame_count, anim_id, tex_id, dur, px, py = struct.unpack_from(
+        PSPANIM_HEADER_FMT, blob, 0
+    )
+    if magic != PSPANIM_MAGIC or version != PSPANIM_VERSION:
+        raise ValueError(f"Invalid PSPANIM header: magic={magic!r}, version={version}")
+    if len(blob) != hdr_sz + frame_count * frm_sz:
+        raise ValueError("PSPANIM length mismatch")
+
+    frames = []
+    for i in range(frame_count):
+        t_s, tx, ty, tw, th, ox, oy = struct.unpack_from(
+            PSPANIM_FRAME_FMT, blob, hdr_sz + i * frm_sz
+        )
+        frames.append(
+            {
+                "time_s": round(float(t_s), 5),
+                "tex_x": tx,
+                "tex_y": ty,
+                "tex_w": tw,
+                "tex_h": th,
+                "off_x": ox,
+                "off_y": oy,
+            }
+        )
+    return {
+        "anim_id": anim_id,
+        "texture_id": tex_id,
+        "duration_s": round(float(dur), 5),
+        "pivot_x": round(float(px), 3),
+        "pivot_y": round(float(py), 3),
+        "frames": frames,
     }
 
 
@@ -410,12 +492,24 @@ def read_psploc(psploc_path: Path) -> list[dict]:
 
 
 def bake_assets(extracted_dir: Path, baked_dir: Path) -> dict:
-    """Bake all extracted sample textures, audio, and localization for PSP."""
+    """Bake extracted Scott Pilgrim textures, `.pspanim` clips, audio, and localization for PSP."""
     tex_out = baked_dir / "textures"
+    anim_out = baked_dir / "animations"
     aud_out = baked_dir / "audio"
     loc_out = baked_dir / "localization"
-    for d in (tex_out, aud_out, loc_out):
+    for d in (tex_out, anim_out, aud_out, loc_out):
         d.mkdir(parents=True, exist_ok=True)
+
+    # Load role mappings if curated pack manifest exists
+    role_map_path = extracted_dir / "scott_pack_manifest.json"
+    role_map = (
+        json.loads(role_map_path.read_text(encoding="utf-8"))
+        if role_map_path.exists()
+        else {"textures": {}, "animations": {}}
+    )
+    tex_id_to_roles: dict[int, list[str]] = {}
+    for role, hex_id in role_map.get("textures", {}).items():
+        tex_id_to_roles.setdefault(int(hex_id, 16), []).append(role)
 
     baked_textures = []
     total_tex_ram = 0
@@ -432,6 +526,40 @@ def bake_assets(extracted_dir: Path, baked_dir: Path) -> dict:
                 baked_textures.append(metrics)
                 total_tex_ram += len(blob)
 
+                # Write named role alias (e.g., player_idle.psptex, stage1_bg.psptex) for tile (0,0)
+                if tile.tile_col == 0 and tile.tile_row == 0 and rid in tex_id_to_roles:
+                    for role in tex_id_to_roles[rid]:
+                        role_file = tex_out / f"{role}.psptex"
+                        role_file.write_bytes(blob)
+
+    baked_animations = []
+    total_anim_ram = 0
+    for role, info in role_map.get("animations", {}).items():
+        frames = info.get("frames", [])
+        if not frames:
+            continue
+        blob = pack_pspanim(
+            anim_id=int(info["anim_id"], 16),
+            texture_id=int(info["texture_id"], 16),
+            duration_s=info["duration_s"],
+            pivot_x=info["pivot_x"],
+            pivot_y=info["pivot_y"],
+            frames=frames,
+        )
+        out_anim = anim_out / f"{role}.pspanim"
+        out_anim.write_bytes(blob)
+        total_anim_ram += len(blob)
+        baked_animations.append(
+            {
+                "role": role,
+                "anim_id": info["anim_id"],
+                "texture_id": info["texture_id"],
+                "frame_count": len(frames),
+                "duration_s": info["duration_s"],
+                "file": str(out_anim),
+            }
+        )
+
     baked_audio = []
     for wav in sorted((extracted_dir / "audio").glob("*.wav")):
         out_wav = aud_out / wav.name
@@ -442,27 +570,29 @@ def bake_assets(extracted_dir: Path, baked_dir: Path) -> dict:
     if spanish_json.exists():
         loc_info = bake_localization(spanish_json, loc_out / "Spanish.psploc")
 
-    # Estimate active PSP runtime RAM: code(1.5MB) + baked textures sample + loc + audio ring
     estimated_runtime_ram = (
         1_572_864
         + total_tex_ram
+        + total_anim_ram
         + (loc_info["total_bytes"] if loc_info else 0)
         + PSP_AUDIO_RING_BUFFER_BYTES
     )
-    # VRAM worst-case: double framebuffer (557KB) + depth (278KB) + single active 512x512 CLUT8 tile (263KB)
     max_single_tex = max((m["total_bytes"] for m in baked_textures), default=0)
     estimated_vram = 557_056 + 278_528 + max_single_tex
 
     manifest = {
         "textures_count": len(baked_textures),
+        "animations_count": len(baked_animations),
         "audio_count": len(baked_audio),
         "localization": loc_info,
         "total_baked_texture_bytes": total_tex_ram,
+        "total_baked_anim_bytes": total_anim_ram,
         "estimated_runtime_ram_bytes": estimated_runtime_ram,
         "estimated_vram_bytes": estimated_vram,
         "within_ram_budget_24mb": estimated_runtime_ram < PSP_RAM_BUDGET_BYTES,
         "within_vram_budget_2mb": estimated_vram < PSP_VRAM_BUDGET_BYTES,
         "textures": baked_textures,
+        "animations": baked_animations,
         "audio": baked_audio,
     }
     (baked_dir / "bake_manifest.json").write_text(
@@ -472,7 +602,7 @@ def bake_assets(extracted_dir: Path, baked_dir: Path) -> dict:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="NEXUS_BRAWLER_CORE PSP Asset Baker")
+    parser = argparse.ArgumentParser(description="Scott Pilgrim PSP Asset Baker")
     parser.add_argument("--extracted", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
@@ -480,6 +610,7 @@ def main(argv: list[str] | None = None) -> int:
     manifest = bake_assets(args.extracted, args.out)
     print(
         f"Baked: tiles={manifest['textures_count']}, "
+        f"anims={manifest['animations_count']}, "
         f"audio={manifest['audio_count']}, "
         f"ram_mb={manifest['estimated_runtime_ram_bytes'] / (1024*1024):.2f}, "
         f"vram_mb={manifest['estimated_vram_bytes'] / (1024*1024):.2f}"

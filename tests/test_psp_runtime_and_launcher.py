@@ -100,5 +100,7 @@ def test_launcher_pipeline_stages_ms0_cleanly(tmp_path: Path) -> None:
     assert rc == 0
     ms0_dir = tmp_path / "dist" / "ms0" / "PSP" / "GAME" / "NEXUS_BRAWLER"
     assert (ms0_dir / "localization" / "Spanish.psploc").exists()
-    assert (ms0_dir / "textures" / "0x00105050_c0_r0.psptex").exists()
+    assert (ms0_dir / "textures" / "player_idle.psptex").exists()
+    assert (ms0_dir / "textures" / "title_logo.psptex").exists()
+    assert (ms0_dir / "animations" / "player_idle.pspanim").exists()
     assert (tmp_path / "dist" / "ms0" / "PSP" / "SAVEDATA" / "NXBR00001").is_dir()

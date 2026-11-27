@@ -3,6 +3,7 @@
 #include <pspctrl.h>
 #include <pspiofilemgr.h>
 #include <pspkernel.h>
+#include <psputils.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -129,6 +130,7 @@ uint8_t *psp_io_read_file(const char *path, size_t *out_size, uint32_t *tracked_
         psp_mem_free_tracked(buf, sz, tracked_total);
         return NULL;
     }
+    sceKernelDcacheWritebackAll();
     if (out_size) *out_size = sz;
     return buf;
 }

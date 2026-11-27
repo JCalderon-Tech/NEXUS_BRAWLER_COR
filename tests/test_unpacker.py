@@ -91,9 +91,28 @@ def test_extract_real_animation_bundle_preserves_frame_data() -> None:
     anim = parse_animation_bundle(dec)
     assert anim["type_hash"] == ONYX_TYPE_ANIMATION
     assert anim["resource_id"] == 0x00108B70
+    assert anim["texture_id"] == 0x00108B72
     assert anim["frame_entry_count"] == 142
+    assert anim["frame_count"] == 8
+    assert anim["frames"][0]["tex_x"] == 33
+    assert anim["frames"][0]["tex_y"] == 68
+    assert anim["frames"][0]["tex_w"] == 33
+    assert anim["frames"][0]["tex_h"] == 34
     assert anim["frame_duration_s"] == pytest.approx(0.48, abs=1e-4)
     assert anim["sha256"] == hashlib.sha256(anim["raw_bytes"]).hexdigest()
+
+
+def test_extract_real_scott_idle_animation_decodes_8_frames() -> None:
+    gd_path = FINAL_DIR / "gamedata"
+    fat_entries = parse_gamedata_fat(FINAL_DIR / "gamedata.fat", gd_path.stat().st_size)
+    entry = next(e for e in fat_entries if e.resource_id == 0x00108098)
+    with gd_path.open("rb") as fh:
+        anim = parse_animation_bundle(decompress_gamedata_entry(fh, entry))
+    assert anim["texture_id"] == 0x0010809A
+    assert anim["frame_count"] == 8
+    assert anim["frames"][0]["tex_x"] == 180
+    assert anim["frames"][0]["tex_w"] == 36
+    assert anim["frames"][0]["tex_h"] == 59
 
 
 def test_decode_spanish_bof_complete_and_valid_utf8() -> None:

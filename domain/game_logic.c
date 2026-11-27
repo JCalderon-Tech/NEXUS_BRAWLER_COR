@@ -18,15 +18,30 @@ static int is_pressed(uint32_t buttons, uint32_t prev_buttons, uint32_t mask) {
 }
 
 static void init_shop_catalog(ShopItem items[MAX_SHOP_ITEMS]) {
+    /* Real Scott Pilgrim vs The World shop items from Spanish.bof (Item_01..Item_06) */
     const ShopItem defaults[MAX_SHOP_ITEMS] = {
-        {"Taco Vegano", 12, 0, 0, 0, 35, 0},
-        {"Bate de Vinilo", 25, 4, 0, 0, 0, 0},
-        {"Chaqueta Parka", 30, 0, 4, 0, 0, 0},
-        {"Zapatillas Retro", 20, 0, 0, 5, 0, 0},
-        {"Cafe Doble", 18, 0, 0, 2, 50, 10},
-        {"Bajo Rickenbacker", 60, 8, 2, 2, 20, 15}
+        {"Sopa de miso", 12, 0, 0, 0, 35, 0},
+        {"Hosomaki de aguacate", 25, 4, 0, 0, 0, 0},
+        {"Nigiri de salmon", 30, 0, 4, 0, 0, 0},
+        {"Ikura don", 20, 0, 0, 5, 0, 0},
+        {"Maki arcoiris", 18, 0, 0, 2, 50, 10},
+        {"El recargo de Scott", 60, 8, 2, 2, 20, 15}
     };
     memcpy(items, defaults, sizeof(defaults));
+}
+
+void game_apply_localization(GameState *gs, const PspLocTable *loc) {
+    if (!gs || !loc) return;
+    static const char *const keys[MAX_SHOP_ITEMS] = {
+        "Item_01", "Item_02", "Item_03", "Item_04", "Item_05", "Item_06"
+    };
+    for (uint8_t i = 0; i < MAX_SHOP_ITEMS; ++i) {
+        char buf[32];
+        if (psploc_find_key(loc, keys[i], buf, sizeof(buf))) {
+            strncpy(gs->shop_items[i].name, buf, sizeof(gs->shop_items[i].name) - 1u);
+            gs->shop_items[i].name[sizeof(gs->shop_items[i].name) - 1u] = '\0';
+        }
+    }
 }
 
 static void spawn_wave(GameState *gs, uint8_t wave_idx) {
@@ -164,8 +179,12 @@ static void step_player_combat(GameState *gs,
                                int8_t analog_y,
                                float dt) {
     PlayerState *p = &gs->player;
+    p->anim_time += dt;
     if (p->invuln_timer > 0.0f) {
         p->invuln_timer = clamp_f(p->invuln_timer - dt, 0.0f, 10.0f);
+    }
+    if (gs->hit_vfx_timer > 0.0f) {
+        gs->hit_vfx_timer = clamp_f(gs->hit_vfx_timer - dt, 0.0f, 1.0f);
     }
 
     p->blocking = ((buttons & (NEXUS_BTN_L | NEXUS_BTN_R)) != 0u) ? 1 : 0;
@@ -269,6 +288,9 @@ static void step_player_combat(GameState *gs,
                 e->hp -= dmg;
                 e->x = clamp_f(e->x + (float)p->facing * 14.0f, 16.0f, gs->stage_width - 16.0f);
                 p->hit_registered = 1;
+                gs->hit_vfx_timer = 0.28f;
+                gs->hit_vfx_x = e->x;
+                gs->hit_vfx_y = e->y - e->z - 24.0f;
                 if (e->hp <= 0) {
                     e->hp = 0;
                     e->ai_state = AI_KO;
@@ -291,6 +313,7 @@ static void step_enemies_ai(GameState *gs, float dt) {
         EnemyState *e = &gs->enemies[i];
         if (!e->active || e->ai_state == AI_KO) continue;
         alive_count++;
+        e->anim_time += dt;
 
         float dx = p->x - e->x;
         float dy = p->y - e->y;

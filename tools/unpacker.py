@@ -2,8 +2,8 @@
 
 Extracts:
 - ``FINAL\\gamedata.fat`` + ``FINAL\\signature.win32`` + ``FINAL\\gamedata``
-  (Onyx/Claw zlib-compressed resource bundles: 0x24097ED9 textures,
-  0x0F67B22E animation/frame-data descriptors, and generic components).
+  (Onyx/Claw zlib-compressed resource bundles: 0x24097ED9 native RGBA textures,
+  0x0F67B22E animation/frame-data bundles with 0x1FEA8FE1 keyframe tracks).
 - ``FINAL\\LOCALIZATION\\Spanish.bof`` (and other ``.bof`` UTF-16LE tables).
 - ``FINAL\\AUDIO\\PACKAGES\\`` (``.pk``, ``.spk``, ``.hpk`` DARE containers).
 
@@ -13,7 +13,7 @@ Strictly read-only with respect to the origin directory.
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass
 import hashlib
 import json
 from pathlib import Path
@@ -26,6 +26,9 @@ from PIL import Image
 
 ONYX_TYPE_TEXTURE = 0x24097ED9
 ONYX_TYPE_ANIMATION = 0x0F67B22E
+ONYX_TYPE_ANIM_BINDING = 0x3FEAF70F
+ONYX_TRACK_TAG = 0x1FEA8FE1
+ONYX_DUMMY_TEXTURE_ID = 0x00615032
 
 DARE_PKG_MAGIC = b"\x01\x25\x01\x08"
 DARE_SUB_MAGIC = b"\x02\x25\x01\x08"
@@ -33,6 +36,29 @@ DARE_TYPE_EVENT = 0x10000000
 DARE_TYPE_DESCRIPTOR = 0x20000000
 DARE_TYPE_PCM_RESIDENT = 0x30000000
 DARE_TYPE_PCM_STREAM = 0x50000000
+
+# Curated verified Stage 1 + Scott Pilgrim + Enemy + Title + VFX resource map
+CURATED_ROLE_ANIMATIONS: dict[str, tuple[int, int]] = {
+    "player_idle": (0x00108098, 0x0010809A),
+    "player_walk": (0x00108053, 0x00108055),
+    "player_attack": (0x00108386, 0x00108388),
+    "player_heavy": (0x001081F4, 0x001081F6),
+    "player_jump": (0x001081E2, 0x001081E4),
+    "player_hurt": (0x001081A9, 0x001081AB),
+    "enemy_walk": (0x00619156, 0x00619157),
+    "enemy_idle": (0x00619132, 0x00619133),
+    "enemy_ko": (0x006193B2, 0x006193B3),
+    "vfx_hit": (0x00108511, 0x00108513),
+    "pickup_1up": (0x00108B70, 0x00108B72),
+}
+
+CURATED_ROLE_TEXTURES: dict[str, int] = {
+    "title_logo": 0x0014C082,
+    "stage1_bg": 0x00622A99,
+    "stage1_sky": 0x0061717B,
+    "stage1_ground": 0x0061B8E8,
+    "stage2_bg": 0x00622A8C,
+}
 
 
 @dataclass(frozen=True)
@@ -152,16 +178,8 @@ def parse_onyx_header(decompressed: bytes) -> OnyxObjectHeader:
     )
 
 
-def _bgra_to_rgba(raw_bgra: bytes) -> bytes:
-    """Convert little-endian D3DFMT_A8R8G8B8 (BGRA bytes) to RGBA8888."""
-    buf = bytearray(raw_bgra)
-    # Swap B (0) and R (2) in-place across 4-byte pixels
-    buf[0::4], buf[2::4] = buf[2::4], buf[0::4]
-    return bytes(buf)
-
-
 def parse_texture_bundle(decompressed: bytes) -> dict:
-    """Parse a ``0x24097ED9`` Onyx texture bundle into RGBA8888 pixels and metadata."""
+    """Parse a ``0x24097ED9`` Onyx texture bundle into native RGBA8888 pixels."""
     hdr = parse_onyx_header(decompressed)
     if hdr.type_hash != ONYX_TYPE_TEXTURE:
         raise ValueError(
@@ -177,7 +195,8 @@ def parse_texture_bundle(decompressed: bytes) -> dict:
             f"Texture payload bounds invalid: pixel_end={pixel_end}, total={len(decompressed)}"
         )
 
-    raw_pixels = decompressed[0x34:pixel_end]
+    # Verified directly against Scott Pilgrim sprites: format 21 in gamedata is native RGBA8888.
+    rgba_pixels = decompressed[0x34:pixel_end]
     tail = decompressed[pixel_end:]
     width, height, d3d_format = struct.unpack_from("<HHI", tail, 0)
     if width * height * 4 != pixel_byte_size:
@@ -185,8 +204,6 @@ def parse_texture_bundle(decompressed: bytes) -> dict:
             f"Texture dimension mismatch: {width}x{height}x4 != {pixel_byte_size}"
         )
 
-    # D3DFMT_A8R8G8B8 = 21 -> BGRA byte order in memory
-    rgba_pixels = _bgra_to_rgba(raw_pixels) if d3d_format == 21 else raw_pixels
     sha256 = hashlib.sha256(rgba_pixels).hexdigest()
 
     return {
@@ -203,8 +220,30 @@ def parse_texture_bundle(decompressed: bytes) -> dict:
     }
 
 
+def _decode_onyx_tracks(decompressed: bytes, obj0_end: int) -> dict[int, list[tuple[float, int, int, int]]]:
+    """Decode all ``0x1FEA8FE1`` keyframe tracks inside ``obj[0]``."""
+    tag_bytes = struct.pack("<I", ONYX_TRACK_TAG)
+    tracks: dict[int, list[tuple[float, int, int, int]]] = {}
+    pos = 0
+    limit = min(len(decompressed), obj0_end)
+    while pos < limit:
+        j = decompressed.find(tag_bytes, pos, limit)
+        if j == -1 or j + 22 > limit:
+            break
+        byte_len, channel_id = struct.unpack_from("<II", decompressed, j + 4)
+        key_count = struct.unpack_from("<H", decompressed, j + 18)[0]
+        if key_count > 0 and j + 22 + key_count * 16 <= len(decompressed):
+            recs = [
+                struct.unpack_from("<fiii", decompressed, j + 22 + k * 16)
+                for k in range(key_count)
+            ]
+            tracks[channel_id] = recs
+        pos = j + max(4, byte_len)
+    return tracks
+
+
 def parse_animation_bundle(decompressed: bytes) -> dict:
-    """Parse a ``0x0F67B22E`` animation/frame-data bundle losslessly."""
+    """Parse a ``0x0F67B22E`` animation bundle including exact per-frame UVs and pivots."""
     hdr = parse_onyx_header(decompressed)
     if hdr.type_hash != ONYX_TYPE_ANIMATION:
         raise ValueError(
@@ -213,21 +252,58 @@ def parse_animation_bundle(decompressed: bytes) -> dict:
     if len(decompressed) < 64:
         raise ValueError("Animation bundle too small")
 
-    # Observed fields in 0x0F67B22E:
-    # u32[9] = float duration/rate, u32[10] = 10, u32[12] = entry/key count, u32[14] = flags
     frame_duration_s = struct.unpack_from("<f", decompressed, 36)[0]
     table_stride_or_tag = struct.unpack_from("<I", decompressed, 40)[0]
     frame_entry_count = struct.unpack_from("<I", decompressed, 48)[0]
 
+    obj0_end = 4 + hdr.payload_size
+    texture_id = 0
+    pivot_x = 0.0
+    pivot_y = 0.0
+    if hdr.object_count >= 2 and obj0_end + 56 <= len(decompressed):
+        _o1_sz, o1_th = struct.unpack_from("<2I", decompressed, obj0_end)
+        if o1_th == ONYX_TYPE_ANIM_BINDING:
+            tex0 = struct.unpack_from("<I", decompressed, obj0_end + 40)[0]
+            texture_id = (hdr.resource_id + 2) if tex0 == ONYX_DUMMY_TEXTURE_ID else tex0
+            pivot_x, pivot_y = struct.unpack_from("<2f", decompressed, obj0_end + 48)
+
+    tracks = _decode_onyx_tracks(decompressed, obj0_end)
+    ch0 = tracks.get(0, [])  # (time_s, tex_x, tex_y, flags)
+    ch1 = tracks.get(1, [])  # (time_s, tex_w, tex_h, flags)
+    ch3 = tracks.get(3, [])  # (time_s, off_x, off_y, flags)
+
+    frames = []
+    n_frames = len(ch0)
+    for idx in range(n_frames):
+        t_s, tx, ty, _ = ch0[idx]
+        tw, th = (ch1[idx][1], ch1[idx][2]) if idx < len(ch1) else (ch1[-1][1], ch1[-1][2]) if ch1 else (0, 0)
+        ox, oy = (ch3[idx][1], ch3[idx][2]) if idx < len(ch3) else (ch3[-1][1], ch3[-1][2]) if ch3 else (0, 0)
+        frames.append(
+            {
+                "time_s": round(float(t_s), 5),
+                "tex_x": int(tx),
+                "tex_y": int(ty),
+                "tex_w": int(tw),
+                "tex_h": int(th),
+                "off_x": int(ox),
+                "off_y": int(oy),
+            }
+        )
+
     return {
         "resource_id": hdr.resource_id,
         "linked_id": hdr.linked_id,
+        "texture_id": texture_id,
+        "pivot_x": round(float(pivot_x), 3),
+        "pivot_y": round(float(pivot_y), 3),
         "object_count": hdr.object_count,
         "payload_size": hdr.payload_size,
         "type_hash": hdr.type_hash,
         "frame_duration_s": round(frame_duration_s, 6),
         "table_tag": table_stride_or_tag,
         "frame_entry_count": frame_entry_count,
+        "frame_count": len(frames),
+        "frames": frames,
         "raw_size": len(decompressed),
         "sha256": hashlib.sha256(decompressed).hexdigest(),
         "raw_bytes": decompressed,
@@ -392,11 +468,11 @@ def extract_audio_package(pkg_path: Path, out_dir: Path) -> list[dict]:
 def unpack_project_samples(
     origin_dir: Path,
     out_dir: Path,
-    max_textures: int = 12,
-    max_animations: int = 12,
+    max_textures: int = 24,
+    max_animations: int = 24,
     max_audio: int = 4,
 ) -> dict:
-    """Extract verified representative samples (textures, frame data, text, audio)."""
+    """Extract curated Scott Pilgrim assets (characters, enemies, backgrounds, animations, texts, audio)."""
     final_dir = origin_dir / "Final"
     fat_path = final_dir / "gamedata.fat"
     gd_path = final_dir / "gamedata"
@@ -416,25 +492,62 @@ def unpack_project_samples(
     for d in (tex_out, anim_out, loc_out, aud_out):
         d.mkdir(parents=True, exist_ok=True)
 
+    id_map = {e.resource_id: e for e in fat_entries}
     textures_meta = []
     animations_meta = []
-
-    # Prioritize canonical sample IDs first (covering 1024x1024, 512x256, 256x256, 128x128)
-    priority_tex = {0x0061B591, 0x00622A99, 0x00215003, 0x00105050}
-    priority_anim = {0x00108B70, 0x0013F2A3, 0x0062552E}
-    id_map = {e.resource_id: e for e in fat_entries}
-    ordered_entries = [id_map[rid] for rid in priority_tex | priority_anim if rid in id_map]
-    ordered_entries.extend(e for e in fat_entries if e.resource_id not in priority_tex | priority_anim)
+    role_textures: dict[str, int] = dict(CURATED_ROLE_TEXTURES)
+    role_animations: dict[str, dict] = {}
+    extracted_tex_ids: set[int] = set()
+    extracted_anim_ids: set[int] = set()
 
     with gd_path.open("rb") as gd_file:
-        for entry in ordered_entries:
+        # 1. Extract all curated role textures (title, stage1 bg/sky/ground, characters, enemies)
+        for role, (anim_id, tex_id) in CURATED_ROLE_ANIMATIONS.items():
+            role_textures[role] = tex_id
+            if anim_id in id_map and anim_id not in extracted_anim_ids:
+                dec = decompress_gamedata_entry(gd_file, id_map[anim_id])
+                parsed = parse_animation_bundle(dec)
+                raw_path = anim_out / f"0x{parsed['resource_id']:08X}.bin"
+                raw_path.write_bytes(parsed["raw_bytes"])
+                meta = {k: v for k, v in parsed.items() if k != "raw_bytes"}
+                meta["bin_path"] = str(raw_path)
+                meta["role"] = role
+                meta["texture_id"] = tex_id
+                (anim_out / f"0x{parsed['resource_id']:08X}.json").write_text(
+                    json.dumps(meta, indent=2), encoding="utf-8"
+                )
+                animations_meta.append(meta)
+                extracted_anim_ids.add(anim_id)
+                role_animations[role] = meta
+
+        for role, tex_id in role_textures.items():
+            if tex_id in id_map and tex_id not in extracted_tex_ids:
+                dec = decompress_gamedata_entry(gd_file, id_map[tex_id])
+                parsed = parse_texture_bundle(dec)
+                img = Image.frombytes(
+                    "RGBA", (parsed["width"], parsed["height"]), parsed["rgba_pixels"]
+                )
+                png_path = tex_out / f"0x{parsed['resource_id']:08X}.png"
+                img.save(png_path)
+                meta = {k: v for k, v in parsed.items() if k != "rgba_pixels"}
+                meta["png_path"] = str(png_path)
+                meta["role"] = role
+                (tex_out / f"0x{parsed['resource_id']:08X}.json").write_text(
+                    json.dumps(meta, indent=2), encoding="utf-8"
+                )
+                textures_meta.append(meta)
+                extracted_tex_ids.add(tex_id)
+
+        # 2. Fill up to requested max_textures / max_animations if caller requested more
+        for entry in fat_entries:
             if len(textures_meta) >= max_textures and len(animations_meta) >= max_animations:
                 break
+            if entry.resource_id in extracted_tex_ids or entry.resource_id in extracted_anim_ids:
+                continue
             dec = decompress_gamedata_entry(gd_file, entry)
             if len(dec) < 20:
                 continue
             type_hash = struct.unpack_from("<I", dec, 8)[0]
-
             if type_hash == ONYX_TYPE_TEXTURE and len(textures_meta) < max_textures:
                 parsed = parse_texture_bundle(dec)
                 img = Image.frombytes(
@@ -448,7 +561,7 @@ def unpack_project_samples(
                     json.dumps(meta, indent=2), encoding="utf-8"
                 )
                 textures_meta.append(meta)
-
+                extracted_tex_ids.add(entry.resource_id)
             elif type_hash == ONYX_TYPE_ANIMATION and len(animations_meta) < max_animations:
                 parsed = parse_animation_bundle(dec)
                 raw_path = anim_out / f"0x{parsed['resource_id']:08X}.bin"
@@ -459,6 +572,7 @@ def unpack_project_samples(
                     json.dumps(meta, indent=2), encoding="utf-8"
                 )
                 animations_meta.append(meta)
+                extracted_anim_ids.add(entry.resource_id)
 
     bof_decoded = decode_bof(bof_path)
     bof_json_path = loc_out / "Spanish.json"
@@ -467,11 +581,10 @@ def unpack_project_samples(
         json.dumps(bof_summary, indent=2, ensure_ascii=False), encoding="utf-8"
     )
 
-    # Extract representative .pk and .spk audio packages
     audio_candidates = [
+        audio_dir / "09accf306da6cbf61d5c1013.spk",
         audio_dir / "0x00100601.pk",
         audio_dir / "0x001002DC.pk",
-        audio_dir / "09accf306da6cbf61d5c1013.spk",
         audio_dir / "4b3e1b9244dcc03cf1e23547.hpk",
     ]
     extra_pkgs = sorted(
@@ -483,6 +596,24 @@ def unpack_project_samples(
     for pkg in selected_pkgs[:max_audio]:
         audio_tracks.extend(extract_audio_package(pkg, aud_out))
 
+    role_map = {
+        "textures": {role: f"0x{tid:08X}" for role, tid in role_textures.items()},
+        "animations": {
+            role: {
+                "anim_id": f"0x{meta['resource_id']:08X}",
+                "texture_id": f"0x{meta['texture_id']:08X}",
+                "duration_s": meta["frame_duration_s"],
+                "pivot_x": meta["pivot_x"],
+                "pivot_y": meta["pivot_y"],
+                "frames": meta["frames"],
+            }
+            for role, meta in role_animations.items()
+        },
+    }
+    (out_dir / "scott_pack_manifest.json").write_text(
+        json.dumps(role_map, indent=2), encoding="utf-8"
+    )
+
     manifest = {
         "origin_dir": str(origin_dir),
         "fat_entries_count": len(fat_entries),
@@ -493,6 +624,7 @@ def unpack_project_samples(
         "localization_strings": bof_decoded["string_count"],
         "localization_texts": bof_decoded["leaf_text_count"],
         "audio_tracks_extracted": len(audio_tracks),
+        "role_map": role_map,
         "textures": textures_meta,
         "animations": animations_meta,
         "audio": audio_tracks,
@@ -504,11 +636,11 @@ def unpack_project_samples(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="NEXUS_BRAWLER_CORE Asset Unpacker")
+    parser = argparse.ArgumentParser(description="Scott Pilgrim PSP Asset Unpacker")
     parser.add_argument("--origin", type=Path, required=True, help="Read-only game root")
     parser.add_argument("--out", type=Path, required=True, help="Output directory")
-    parser.add_argument("--max-textures", type=int, default=12)
-    parser.add_argument("--max-animations", type=int, default=12)
+    parser.add_argument("--max-textures", type=int, default=24)
+    parser.add_argument("--max-animations", type=int, default=24)
     parser.add_argument("--max-audio", type=int, default=4)
     parser.add_argument("--validate-only", action="store_true")
     args = parser.parse_args(argv)

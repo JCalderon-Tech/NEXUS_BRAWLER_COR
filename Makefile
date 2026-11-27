@@ -16,7 +16,7 @@ ASFLAGS = $(CFLAGS)
 LIBS = -lpspgu -lpspgum -lpspaudio -lpspctrl -lpspdisplay -lpspge -lpspdebug -lm
 
 EXTRA_TARGETS = EBOOT.PBP
-PSP_EBOOT_TITLE = NEXUS BRAWLER CORE
+PSP_EBOOT_TITLE = Scott Pilgrim vs The World PSP
 
 PSPSDK := $(shell psp-config --pspsdk-path 2>/dev/null)
 ifneq ($(strip $(PSPSDK)),)

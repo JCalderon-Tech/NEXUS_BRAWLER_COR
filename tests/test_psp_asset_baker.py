@@ -24,6 +24,7 @@ from tools.psp_asset_baker import (
     encode_rgba4444,
     encode_rgba5551,
     is_power_of_two,
+    pack_pspanim,
     pack_psptex,
     psp_swizzle,
     psp_unswizzle,
@@ -31,6 +32,7 @@ from tools.psp_asset_baker import (
     quantize_clut8,
     read_psploc,
     tile_image_for_psp,
+    unpack_pspanim,
     unpack_psptex,
 )
 from tools.unpacker import decode_bof, extract_audio_package, parse_gamedata_fat, decompress_gamedata_entry, parse_texture_bundle
@@ -170,3 +172,17 @@ def test_bake_real_audio_and_localization_and_budget(tmp_path: Path) -> None:
     restored = read_psploc(psploc_path)
     assert len(restored) == len(bof["texts"])
     assert any(item["text"] == "CÓMO SE JUEGA" for item in restored)
+
+
+def test_pspanim_pack_unpack_roundtrip() -> None:
+    frames = [
+        {"time_s": 0.0, "tex_x": 180, "tex_y": 0, "tex_w": 36, "tex_h": 59, "off_x": -18, "off_y": -59},
+        {"time_s": 0.08, "tex_x": 0, "tex_y": 0, "tex_w": 36, "tex_h": 59, "off_x": -18, "off_y": -59},
+    ]
+    blob = pack_pspanim(0x00108098, 0x0010809A, 0.64, 18.0, 59.0, frames)
+    parsed = unpack_pspanim(blob)
+    assert parsed["anim_id"] == 0x00108098
+    assert parsed["texture_id"] == 0x0010809A
+    assert len(parsed["frames"]) == 2
+    assert parsed["frames"][0]["tex_x"] == 180
+    assert parsed["frames"][1]["tex_w"] == 36

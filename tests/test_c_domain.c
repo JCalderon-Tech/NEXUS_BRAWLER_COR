@@ -96,6 +96,17 @@ static void test_real_baked_psptex_and_psploc(void) {
     assert(tex.pixels != NULL);
     free(tex_buf);
 
+    size_t anim_len = 0;
+    uint8_t *anim_buf = read_all_bytes("baked/animations/player_idle.pspanim", &anim_len);
+    assert(anim_buf != NULL);
+    PspAnimClip clip;
+    assert(pspanim_parse(anim_buf, anim_len, &clip) == 1);
+    assert(clip.frame_count == 8u);
+    PspAnimFrame fr0;
+    assert(pspanim_sample_frame(&clip, 0.0f, &fr0) == 1);
+    assert(fr0.tex_x == 180 && fr0.tex_w == 36 && fr0.tex_h == 59);
+    free(anim_buf);
+
     size_t loc_len = 0;
     uint8_t *loc_buf = read_all_bytes("baked/localization/Spanish.psploc", &loc_len);
     assert(loc_buf != NULL);
@@ -109,6 +120,11 @@ static void test_real_baked_psptex_and_psploc(void) {
     assert(strcmp(buf, "CÓMO SE JUEGA") == 0);
     assert(psploc_find_key(&loc, "AttractMode_04", buf, sizeof(buf)) == 1);
     assert(strcmp(buf, "¡A LUCHAR!") == 0);
+
+    GameState loc_gs;
+    game_init(&loc_gs);
+    game_apply_localization(&loc_gs, &loc);
+    assert(strcmp(loc_gs.shop_items[0].name, "Sopa de miso") == 0);
     free(loc_buf);
 }
 

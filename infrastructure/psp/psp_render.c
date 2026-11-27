@@ -43,6 +43,8 @@ void psp_render_init(void) {
     sceGuShadeModel(GU_SMOOTH);
     sceGuEnable(GU_BLEND);
     sceGuBlendFunc(GU_ADD, GU_SRC_ALPHA, GU_ONE_MINUS_SRC_ALPHA, 0, 0);
+    sceGuEnable(GU_ALPHA_TEST);
+    sceGuAlphaFunc(GU_GREATER, 0x10, 0xFF);
     sceGuFinish();
     sceGuSync(0, 0);
 
@@ -74,7 +76,7 @@ void psp_render_bind_psptex(const PspTexView *tex) {
     if (!tex) return;
     if (tex->clut && tex->clut_count > 0u) {
         sceGuClutMode(GU_PSM_8888, 0, 0xFF, 0);
-        sceGuClutLoad(tex->clut_count / 8u, tex->clut);
+        sceGuClutLoad((int)(tex->clut_count / 8u), tex->clut);
     }
     sceGuTexMode(tex->psm, 0, 0, tex->swizzled ? GU_TRUE : GU_FALSE);
     sceGuTexImage(0, tex->width, tex->height, tex->width, tex->pixels);
@@ -99,7 +101,8 @@ void psp_render_draw_rect(float x, float y, float w, float h, uint32_t abgr) {
 
 void psp_render_draw_sprite(const PspTexView *tex,
                             float dx, float dy, float dw, float dh,
-                            float u0, float v0, float u1, float v1,
+                            float tx, float ty, float tw, float th,
+                            int flip_h,
                             uint32_t tint_abgr) {
     if (!tex) {
         psp_render_draw_rect(dx, dy, dw, dh, tint_abgr);
@@ -108,14 +111,16 @@ void psp_render_draw_sprite(const PspTexView *tex,
     sceGuEnable(GU_TEXTURE_2D);
     psp_render_bind_psptex(tex);
     TexVertex *v = (TexVertex *)sceGuGetMemory(2 * sizeof(TexVertex));
+    float u0 = flip_h ? (tx + tw) : tx;
+    float u1 = flip_h ? tx : (tx + tw);
     v[0].u = u0;
-    v[0].v = v0;
+    v[0].v = ty;
     v[0].color = tint_abgr;
     v[0].x = dx;
     v[0].y = dy;
     v[0].z = 0.0f;
     v[1].u = u1;
-    v[1].v = v1;
+    v[1].v = ty + th;
     v[1].color = tint_abgr;
     v[1].x = dx + dw;
     v[1].y = dy + dh;
@@ -124,6 +129,25 @@ void psp_render_draw_sprite(const PspTexView *tex,
                    GU_TEXTURE_32BITF | GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_2D,
                    2, 0, v);
     sceGuDisable(GU_TEXTURE_2D);
+}
+
+void psp_render_draw_anim_frame(const PspTexView *tex,
+                                const PspAnimClip *clip,
+                                const PspAnimFrame *frame,
+                                float world_sx, float world_sy,
+                                int flip_h,
+                                uint32_t tint_abgr) {
+    if (!tex || !clip || !frame || frame->tex_w <= 0 || frame->tex_h <= 0) return;
+    float fw = (float)frame->tex_w;
+    float fh = (float)frame->tex_h;
+    /* Anchor character feet at world_sy using Onyx offset/frame height */
+    float dx = flip_h ? (world_sx - (fw * 0.5f)) : (world_sx - (fw * 0.5f));
+    float dy = world_sy - fh;
+    psp_render_draw_sprite(tex,
+                           dx, dy, fw, fh,
+                           (float)frame->tex_x, (float)frame->tex_y, fw, fh,
+                           flip_h,
+                           tint_abgr);
 }
 
 void psp_render_draw_text_debug(int col, int row, const char *text) {

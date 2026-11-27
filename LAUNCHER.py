@@ -170,7 +170,7 @@ def stage_build_and_stage_psp(
 ) -> Path | None:
     ms0_game_dir = dist_dir / "ms0" / "PSP" / "GAME" / "NEXUS_BRAWLER"
     ms0_game_dir.mkdir(parents=True, exist_ok=True)
-    for sub in ("textures", "audio", "localization"):
+    for sub in ("textures", "animations", "audio", "localization"):
         src_sub = baked_dir / sub
         dst_sub = ms0_game_dir / sub
         if src_sub.exists():

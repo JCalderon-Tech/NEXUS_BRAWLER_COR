@@ -118,6 +118,7 @@ typedef struct {
     uint8_t blocking;
     MoveState move_state;
     float state_timer;
+    float anim_time;
     float invuln_timer;
     RpgStats stats;
 } PlayerState;
@@ -135,6 +136,7 @@ typedef struct {
     int16_t max_hp;
     int16_t atk_power;
     float state_timer;
+    float anim_time;
     uint16_t coin_reward;
     uint16_t xp_reward;
     uint8_t hit_registered;
@@ -161,6 +163,9 @@ typedef struct {
     float stage_width;
     float camera_x;
     float shop_zone_x;
+    float hit_vfx_timer;
+    float hit_vfx_x;
+    float hit_vfx_y;
     uint32_t frame_counter;
     PlayerState player;
     EnemyState enemies[MAX_ENEMIES];
