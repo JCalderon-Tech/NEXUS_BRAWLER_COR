@@ -1,0 +1,88 @@
+name: Build PSP EBOOT.PBP (PSPSDK)
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  host-c99-and-python-tests:
+    name: Host C99 Domain & Python Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pytest pillow numpy
+
+      - name: Compile and run C99 domain tests (GCC -Werror)
+        run: |
+          gcc -std=c99 -O2 -Wall -Wextra -Werror -finput-charset=UTF-8 -fexec-charset=UTF-8 \
+            -Idomain tests/test_c_domain.c domain/game_logic.c domain/asset_formats.c \
+            -lm -o test_c_domain
+          ./test_c_domain
+
+      - name: Run pytest suite
+        run: python -m pytest -v
+
+  build-psp-eboot:
+    name: Build EBOOT.PBP with psp-gcc / PSPSDK
+    runs-on: ubuntu-latest
+    needs: host-c99-and-python-tests
+    container:
+      image: pspdev/pspdev:latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify PSPSDK toolchain
+        run: |
+          psp-gcc --version
+          psp-config --pspsdk-path
+
+      - name: Compile EBOOT.PBP
+        run: |
+          make clean || true
+          make
+
+      - name: Validate PBP magic and stage release package
+        run: |
+          python3 - <<'EOF'
+          from pathlib import Path
+          eboot = Path("EBOOT.PBP")
+          assert eboot.exists() and eboot.stat().st_size > 0, "EBOOT.PBP missing or empty"
+          magic = eboot.read_bytes()[:4]
+          assert magic == b"\x00PBP", f"Unexpected PBP magic: {magic!r}"
+          print(f"Verified EBOOT.PBP ({eboot.stat().st_size} bytes, magic={magic!r})")
+          EOF
+          mkdir -p release_psp
+          cp EBOOT.PBP nexus_brawler.elf release_psp/
+          cat <<'EOF' > release_psp/README_DEPLOY.txt
+          NEXUS_BRAWLER_CORE — PSP Deployment
+          ===================================
+          1. Copy EBOOT.PBP into:
+             ms0:/PSP/GAME/NEXUS_BRAWLER/EBOOT.PBP
+          2. Run locally on Windows to bake your own game assets into dist/ms0/:
+             python LAUNCHER.py --mode psp-pipeline --stages unpack,bake,build
+          3. Copy textures/, audio/, and localization/ next to EBOOT.PBP and launch in PPSSPP or PSP.
+          EOF
+
+      - name: Upload EBOOT.PBP artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nexus-brawler-psp-eboot
+          path: |
+            release_psp/EBOOT.PBP
+            release_psp/nexus_brawler.elf
+            release_psp/README_DEPLOY.txt
+          if-no-files-found: error

@@ -1,0 +1,28 @@
+# Extracted/baked game assets & staging (never commit copyrighted assets)
+extracted/
+baked/
+dist/
+release_psp/
+
+# Local runtime artifacts, backups, logs, databases
+backups/
+logs/
+data/
+*.db
+*.sqlite
+
+# Python caches
+__pycache__/
+.pytest_cache/
+*.pyc
+*.pyo
+
+# Build outputs (PSP & host C/C++)
+*.o
+*.elf
+*.sfo
+*.SFO
+*.pbp
+*.PBP
+*.exe
+*.prx
