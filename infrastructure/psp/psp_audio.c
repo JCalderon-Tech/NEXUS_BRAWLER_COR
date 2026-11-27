@@ -74,8 +74,10 @@ int psp_audio_start_bgm_stream(const char *wav_path) {
     if (g_channel < 0 || !wav_path) return 0;
     psp_audio_stop_bgm();
 
-    strncpy(g_bgm_path, wav_path, sizeof(g_bgm_path) - 1);
-    g_bgm_path[sizeof(g_bgm_path) - 1] = '\0';
+    size_t len = strlen(wav_path);
+    if (len >= sizeof(g_bgm_path)) len = sizeof(g_bgm_path) - 1u;
+    memcpy(g_bgm_path, wav_path, len);
+    g_bgm_path[len] = '\0';
     g_audio_running = 1;
 
     g_thread_id = sceKernelCreateThread("NexusAudioStream",

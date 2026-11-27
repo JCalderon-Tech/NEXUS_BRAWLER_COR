@@ -38,8 +38,12 @@ void game_apply_localization(GameState *gs, const PspLocTable *loc) {
     for (uint8_t i = 0; i < MAX_SHOP_ITEMS; ++i) {
         char buf[32];
         if (psploc_find_key(loc, keys[i], buf, sizeof(buf))) {
-            strncpy(gs->shop_items[i].name, buf, sizeof(gs->shop_items[i].name) - 1u);
-            gs->shop_items[i].name[sizeof(gs->shop_items[i].name) - 1u] = '\0';
+            size_t len = strlen(buf);
+            if (len >= sizeof(gs->shop_items[i].name)) {
+                len = sizeof(gs->shop_items[i].name) - 1u;
+            }
+            memcpy(gs->shop_items[i].name, buf, len);
+            gs->shop_items[i].name[len] = '\0';
         }
     }
 }
